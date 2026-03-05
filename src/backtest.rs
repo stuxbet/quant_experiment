@@ -1,5 +1,22 @@
 use crate::strategy::Signal;
 
+#[derive(Debug, Clone)]
+pub struct BacktestConfig {
+    pub commission_per_trade: f64,
+    pub slippage_bps: f64,
+    pub initial_capital: f64,
+}
+
+impl Default for BacktestConfig {
+    fn default() -> Self {
+        Self {
+            commission_per_trade: 1.0,
+            slippage_bps: 5.0,
+            initial_capital: 100_000.0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct BacktestResult {
     pub total_return: f64,
@@ -7,6 +24,7 @@ pub struct BacktestResult {
     pub win_rate: f64,
     pub max_drawdown: f64,
     pub sharpe_ratio: f64,
+    pub total_costs: f64,
     pub equity_curve: Vec<f64>,
 }
 
@@ -14,7 +32,12 @@ pub struct BacktestResult {
 ///
 /// The strategy trades the spread: when Long, we buy A and short B;
 /// when Short, we short A and buy B. P&L is computed from spread changes.
-pub fn run_backtest(signals: &[Signal], prices_a: &[f64], prices_b: &[f64]) -> BacktestResult {
+pub fn run_backtest(
+    signals: &[Signal],
+    prices_a: &[f64],
+    prices_b: &[f64],
+    config: &BacktestConfig,
+) -> BacktestResult {
     let n = signals.len();
     assert_eq!(n, prices_a.len());
     assert_eq!(n, prices_b.len());
@@ -22,6 +45,11 @@ pub fn run_backtest(signals: &[Signal], prices_a: &[f64], prices_b: &[f64]) -> B
     let mut equity = 1.0_f64;
     let mut equity_curve = Vec::with_capacity(n);
     let mut daily_returns: Vec<f64> = Vec::new();
+    let mut total_costs = 0.0_f64;
+
+    // Cost per round-trip (4 legs: open A, open B, close A, close B)
+    let slippage_per_rt = config.slippage_bps / 10_000.0 * 4.0;
+    let commission_per_rt = config.commission_per_trade * 4.0 / config.initial_capital;
 
     let mut position = 0i8; // 1=long spread, -1=short spread, 0=flat
     let mut entry_a = 0.0;
@@ -42,9 +70,6 @@ pub fn run_backtest(signals: &[Signal], prices_a: &[f64], prices_b: &[f64]) -> B
                 entry_b = prices_b[i];
             }
             Signal::Exit if position != 0 => {
-                // Compute P&L from spread trade
-                // Long spread: profit = (A_exit/A_entry - 1) - (B_exit/B_entry - 1)
-                // Short spread: profit = (B_exit/B_entry - 1) - (A_exit/A_entry - 1)
                 let ret_a = prices_a[i] / entry_a - 1.0;
                 let ret_b = prices_b[i] / entry_b - 1.0;
                 let trade_pnl = if position == 1 {
@@ -53,12 +78,16 @@ pub fn run_backtest(signals: &[Signal], prices_a: &[f64], prices_b: &[f64]) -> B
                     ret_b - ret_a
                 };
 
-                equity *= 1.0 + trade_pnl;
+                let cost = slippage_per_rt + commission_per_rt;
+                let net_pnl = trade_pnl - cost;
+                total_costs += cost;
+
+                equity *= 1.0 + net_pnl;
                 num_trades += 1;
-                if trade_pnl > 0.0 {
+                if net_pnl > 0.0 {
                     wins += 1;
                 }
-                daily_returns.push(trade_pnl);
+                daily_returns.push(net_pnl);
                 position = 0;
             }
             _ => {}
@@ -81,6 +110,7 @@ pub fn run_backtest(signals: &[Signal], prices_a: &[f64], prices_b: &[f64]) -> B
         win_rate,
         max_drawdown,
         sharpe_ratio,
+        total_costs,
         equity_curve,
     }
 }
@@ -126,6 +156,7 @@ pub fn print_results(result: &BacktestResult) {
     println!("  Win Rate:        {:>8.1}%", result.win_rate * 100.0);
     println!("  Max Drawdown:    {:>8.2}%", result.max_drawdown * 100.0);
     println!("  Sharpe Ratio:    {:>8.3}", result.sharpe_ratio);
+    println!("  Total Costs:     {:>8.2}%", result.total_costs * 100.0);
     println!("{}", "=".repeat(50));
 }
 

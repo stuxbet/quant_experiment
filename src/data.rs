@@ -56,6 +56,25 @@ pub async fn fetch_yahoo(ticker: &str, start: &str, end: &str) -> Result<Vec<Ohl
     Ok(bars)
 }
 
+/// Align two bar series by date, returning only prices for dates present in both.
+pub fn align_prices(bars_a: &[OhlcvBar], bars_b: &[OhlcvBar]) -> (Vec<f64>, Vec<f64>) {
+    use std::collections::HashMap;
+
+    let map_b: HashMap<&str, f64> = bars_b.iter().map(|b| (b.date.as_str(), b.close)).collect();
+
+    let mut pa = Vec::new();
+    let mut pb = Vec::new();
+
+    for bar in bars_a {
+        if let Some(&close_b) = map_b.get(bar.date.as_str()) {
+            pa.push(bar.close);
+            pb.push(close_b);
+        }
+    }
+
+    (pa, pb)
+}
+
 fn parse_date(s: &str) -> Result<OffsetDateTime> {
     let parts: Vec<&str> = s.split('-').collect();
     anyhow::ensure!(parts.len() == 3, "date must be YYYY-MM-DD");
